@@ -1,2 +1,3 @@
 # Protection-Vest-Code
-Disclaimer,
+Disclaimer: This code was created with Claude a large language model.
+
