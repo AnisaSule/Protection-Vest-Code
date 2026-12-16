@@ -1,0 +1,101 @@
+#include <Wire.h>
+#include <Adafruit_PWMServoDriver.h>
+#include <Adafruit_CircuitPlayground.h>
+
+Adafruit_PWMServoDriver pwm = Adafruit_PWMServoDriver();
+
+#define SERVOMIN  150  // ~0 degrees
+#define SERVOMAX  550  // ~180 degrees
+
+// ==========================================
+// CALIBRATED CHANNELS & ANGLES (Locked In)
+// Index 0 = Smallest (Ch 3)
+// Index 1 = 3rd Largest (Ch 2)
+// Index 2 = 2nd Largest (Ch 1)
+// Index 3 = Largest (Ch 0)
+// ==========================================
+int spikeChannels[4] = {3, 2, 1, 0};
+int upAngles[4]      = {96,  78,  105, 110};  // Raised position (when head tilted down, X ~ 10)
+int downAngles[4]    = {45,  35,  68,  78};   // Low position (when head upright, X ~ 4-5)
+
+// ==========================================
+// CALIBRATED X-AXIS HEAD-TILT SETTINGS
+// Upright head = ~4-5  |  Head down = ~10
+// ==========================================
+float TILT_THRESHOLD = 7.8;   // Crosses 7.8 going up -> spikes go UP
+float HYSTERESIS     = 1.2;   // Drops below 6.6 going back -> spikes go DOWN
+
+// ==========================================
+// FULL-TORQUE + BATTERY RECOVERY TIMING
+// ==========================================
+int strokeTime    = 450;  // Full-power move duration (ms)
+int pauseBetween  = 400;  // Pause (ms) between spikes so 2xAAA recovers
+
+bool spikesAreUp = false; // Tracks current pose so motors stay relaxed while holding
+
+void setup() {
+  Serial.begin(115200);
+  CircuitPlayground.begin();
+
+  pwm.begin();
+  pwm.setOscillatorFrequency(27000000);
+  pwm.setPWMFreq(50);
+  delay(10);
+
+  // Relax all 16 channels first
+  for (int ch = 0; ch < 16; ch++) {
+    pwm.setPWM(ch, 0, 0);
+  }
+  delay(300);
+
+  // Start in the LOW position, moving from smallest (Ch 3) -> largest (Ch 0)
+  for (int i = 0; i < 4; i++) {
+    fullTorqueMove(i, downAngles[i]);
+    delay(pauseBetween);
+  }
+  spikesAreUp = false;
+}
+
+void loop() {
+  // Average 5 quick readings to smooth out walking/head bounce
+  float xSum = 0;
+  for (int s = 0; s < 5; s++) {
+    xSum += CircuitPlayground.motionX();
+    delay(10);
+  }
+  float tiltX = xSum / 5.0;
+
+  // Live debug output in Serial Monitor
+  Serial.print("Head X: ");
+  Serial.print(tiltX, 2);
+  Serial.print(" | Spikes: ");
+  Serial.println(spikesAreUp ? "UP" : "DOWN");
+
+  // 1. Head tilted DOWN (X ~ 10) -> Raise spikes UP starting from LARGEST (Ch 0 -> Ch 1 -> Ch 2 -> Ch 3)
+  if (!spikesAreUp && tiltX >= TILT_THRESHOLD) {
+    for (int i = 3; i >= 0; i--) {
+      fullTorqueMove(i, upAngles[i]);
+      delay(pauseBetween);
+    }
+    spikesAreUp = true;
+  }
+  // 2. Head back UPRIGHT (X ~ 4-5) -> Lower spikes DOWN starting from SMALLEST (Ch 3 -> Ch 2 -> Ch 1 -> Ch 0)
+  else if (spikesAreUp && tiltX <= (TILT_THRESHOLD - HYSTERESIS)) {
+    for (int i = 0; i < 4; i++) {
+      fullTorqueMove(i, downAngles[i]);
+      delay(pauseBetween);
+    }
+    spikesAreUp = false;
+  }
+
+  delay(50);
+}
+
+void fullTorqueMove(int spikeIndex, int targetAngle) {
+  targetAngle = constrain(targetAngle, 0, 180);
+  int pulse = map(targetAngle, 0, 180, SERVOMIN, SERVOMAX);
+
+  pwm.setPWM(spikeChannels[spikeIndex], 0, pulse); // 100% battery punch
+  delay(strokeTime);                               // Finish stroke
+  pwm.setPWM(spikeChannels[spikeIndex], 0, 0);     // Cut holding current
+}
